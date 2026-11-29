@@ -284,3 +284,62 @@ _atom_site.auth_asym_id
     assert (combined.chn1, combined.chn2) == ('A+B', 'C')
     assert combined.n0_21 == num_protein + num_dna_per_strand
     assert combined.d0_21 == pytest.approx(protein_d0(num_protein))
+
+
+def test_protein_fixed_d0_regular_and_grouped():
+    """Fixed protein d0 works for normal and virtual-chain pairs."""
+    d = load_model([
+        str(DATA / 'model.pdb'),
+        str(DATA / 'pae.json'),
+        str(DATA / 'summary.json')
+    ], verbose=False)
+    geo = prepare_geometry(d.atoms)
+
+    kwargs = dict(groups=['A+B', 'C+D'], all_pairs=True)
+    original = calculate_scores(
+        d.pae, d.tokens, geo, d.native, **kwargs
+    )
+    fixed = calculate_scores(
+        d.pae, d.tokens, geo, d.native,
+        protein_fixed_d0=4.0, **kwargs
+    )
+
+    # Ordinary protein-protein pair: both directions use 4 Å.
+    pair = fixed[
+        (fixed.chn1 == 'A') & (fixed.chn2 == 'B')
+    ].iloc[0]
+
+    assert pair.d0_12 == pytest.approx(4.0)
+    assert pair.d0_21 == pytest.approx(4.0)
+
+    # Virtual group: proteins A+B versus ligand+ion C+D.
+    group = fixed[
+        (fixed.chn1 == 'A+B') & (fixed.chn2 == 'C+D')
+    ].iloc[0]
+
+    baseline = original[
+        (original.chn1 == 'A+B') &
+        (original.chn2 == 'C+D')
+    ].iloc[0]
+
+    # Direction 12 scores nonproteins: unchanged.
+    assert group.d0_12 == pytest.approx(2.0)
+    assert group.ipsae12 == pytest.approx(baseline.ipsae12)
+
+    # Direction 21 scores proteins: fixed d0 applies.
+    assert group.d0_21 == pytest.approx(4.0)
+
+    # Explicit None must reproduce the original behavior.
+    unchanged = calculate_scores(
+        d.pae, d.tokens, geo, d.native,
+        protein_fixed_d0=None, **kwargs
+    )
+    pd.testing.assert_frame_equal(original, unchanged)
+
+    # CLI accepts the new argument.
+    args = parse_args([
+        str(DATA / 'model.pdb'),
+        str(DATA / 'pae.json'),
+        '--protein-fixed-d0', '4.0'
+    ])
+    assert args.protein_fixed_d0 == 4.0

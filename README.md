@@ -1,7 +1,7 @@
 # ipSAE2
 
 **Directional PAE-based confidence scoring for biomolecular complexes**  
-**Alpha release · v0.1.11**
+**Alpha release · v0.1.12**
 
 ipSAE2 computes directional interface predicted aligned error (ipSAE) scores
 from predicted coordinates and a PAE matrix. It supports protein, DNA, RNA,
@@ -172,6 +172,146 @@ different members; ordinary pairwise alignment-token labels do not change.
 This feature requires a **predicted PAE matrix**; an experimental PDB structure
 alone does not contain PAE and cannot be scored.
 
+## Score polymer regions and named groups (`--region`, `--group`)
+
+Define additional objects without truncating the model or rerunning prediction:
+
+```bash
+# AKT1 dimer: two PH and two kinase domains
+ipsae predictions/ --region A,B:1-122=PH A,B:141-480=Kinase
+
+# A discontinuous region (one independent object per chain)
+ipsae predictions/ --region A,B:122-150+180-200=Kinase
+
+# Three separate helices and their union
+ipsae predictions/ --region A:23-42=H1 A:52-72=H2 A:107-139=H3 \
+    --group H1+H2+H3=HelicalDomain
+
+# A union of two domains across chains
+ipsae predictions/ --region A,B:1-122=PH A,B:141-480=Kinase \
+    --group A:Kinase+B:Kinase=KinaseDimer --all-pairs
+
+# Illustrative CDR positions (adjust to match each actual sequence)
+ipsae predictions/ --region B:26-35+50-65+95-110=HeavyCDRs \
+    C:24-34+50-56+89-97=LightCDRs \
+    --group HeavyCDRs+LightCDRs=AllCDRs B+C=Antibody
+```
+
+**Syntax:** `--region CHAINS:RANGES[=NAME]`; `--group OBJECT+OBJECT[+OBJECT...][=NAME]`.
+Commas select chains independently; `+` joins ranges or objects; `=` assigns a
+name. Ranges are inclusive positive integer residue identifiers in the input
+coordinates (mmCIF `label_seq_id`, falling back to `auth_seq_id` when absent;
+PDB residue numbering). A single position such as `A:23=Site` is accepted.
+All specified positions must exist in every selected chain; missing positions,
+nonpolymer selections and insertion-coded positions in a selected range are
+rejected. Region selection uses all tokens belonging to each residue, including
+atom-tokenized modified residues. RNA and DNA use the same selection syntax.
+
+Names may contain letters, digits, underscores and dots. Names are optional;
+unnamed regions use their range string as `mol`. Named regions can be referred
+to by `CHAIN:NAME` or by a unique bare name. Give discontinuous regions and
+nested groups explicit names before referencing them. Group definitions can
+refer to earlier named groups, as well as full-length chains and regions.
+All regions are resolved before groups, regardless of flag order. Both options
+can be repeated, or supplied with multiple consecutive specifications; placing
+all input files first is recommended. Duplicate output identities (`chn`,
+`mol`) and ambiguous references are rejected. Names conflicting with an
+original chain ID are rejected.
+
+**Pair enumeration:** original full-chain scores are always retained. When
+regions or named groups are requested, all additional pairs with disjoint token
+sets are eligible, including two regions of the same chain. Groups are unions:
+shared tokens within a group count once; overlapping objects are never scored
+against one another. A region cannot be compared with its own full-length
+parent, but can be compared with a disjoint region of that chain. The existing
+contact filter applies to the actual selected heavy atoms; `--all-pairs`
+includes pairs without spatial contact. Unselected residues are not made into
+separate objects. Intrachain scores describe confidence in relative placement,
+not necessarily direct binding; covalent connectivity can contribute.
+
+For backward compatibility, calls using only unnamed whole-chain `--group`
+options retain the disjoint grouping and pair enumeration described above.
+With `--region` or named groups, the more general all-disjoint-pair rule
+applies instead, so additional group-versus-chain rows can occur. Pure region
+pairs use the original same-type/mixed-type scoring rule; any group pair uses
+the maximum valid directional score. Protein `d0` settings, including
+`--protein-fixed-d0`, apply to region and group scores as usual. Native ipTM
+is `NA` for all newly defined pairs.
+
+The main TSV retains its existing columns: region names are in `mol1/mol2`,
+and original chain IDs in `chn1/chn2`. Same-chain groups use the original chain
+ID; multichain groups join their distinct original chain IDs with `+`. The
+identity of an object is the pair (`chn`, `mol`), not `chn` alone. Extended
+runs write `*_objects.tsv` with selections, token IDs, and counts of tokens
+and distinct scoring units. In extended runs, `--write-by-token` adds `mol1`
+and `mol2` to its diagnostic TSV, `--write-interface` adds `mol` and
+`partner_mol`, and PyMOL selections use distinct names per pair, direction and
+member chain. `--write-pae-png` and `--write-pae-df` are unchanged (the latter
+still exports only original interchain PAE entries).
+
+### Real-data examples
+
+**BRAF homodimer (full-length AF2 predictions).** Score the BRAF-specific
+region (BRS), RAS-binding domain (RBD), C1 domain and kinase domain separately,
+and combine selected domains into named objects:
+
+```bash
+ipsae ~/braf_dimer \
+    --region A,B:42-106=BRS A,B:154-229=RBD \
+             A,B:230-285=C1 A,B:453-716=Kinase \
+    --group A:RBD+A:C1=RBDC1_A B:RBD+B:C1=RBDC1_B \
+            A:Kinase+B:Kinase=KinaseDimer \
+    --all-pairs --output-file braf_domains.tsv
+```
+
+In one tested model, the full-length pair had native ipTM 0.350 and ipSAE
+0.679, while the kinase–kinase and BRS–BRS pairs had ipSAE 0.674 and 0.248,
+respectively. The selected regulatory regions had zero ipSAE against the
+combined kinase domains in that model. The regional scores help locate the
+source of the full-length confidence; they do not independently establish
+that the interfaces are structurally or biologically correct.
+
+**Nanobody–antigen complex (8Q7O, AF3 models from the Fromm et al.
+antibody–antigen benchmark).** In these prediction files, chain A is the
+124-residue antigen and chain B is the 119-residue llama nanobody. These chain
+IDs differ from the experimental PDB entry 8Q7O, in which chains A and B are
+nanobodies and chains C and D are antigens. Residue selections below refer to
+the prediction files, not the experimental PDB numbering.
+
+```bash
+ipsae 8q7ocomplex/ --output-file 8q7o.tsv \
+    --region B:23-35=H1 B:50-58=H2 B:97-108=H3 \
+    --group H1+H2+H3=CDRs
+```
+
+The same CDR union can be specified directly as a discontinuous region:
+
+```bash
+ipsae 8q7ocomplex/ --output-file 8q7o_discontinuous.tsv \
+    --region B:23-35=H1 B:50-58=H2 B:97-108=H3 \
+             B:23-35+50-58+97-108=CDRs
+```
+
+These two definitions gave identical numerical scores across 200 AF3 models
+when the directions were matched by molecular identity. With default
+length-dependent protein `d0`, the median antigen-to-CDRs and CDRs-to-antigen
+ipSAE scores were 0.435 and 0.670, respectively. To compare regions using the
+same protein scaling parameter instead, add `--protein-fixed-d0 2.0`:
+
+```bash
+ipsae 8q7ocomplex/ --output-file 8q7o_discontinuous_d0_2.tsv \
+    --region B:23-35=H1 B:50-58=H2 B:97-108=H3 \
+             B:23-35+50-58+97-108=CDRs \
+    --protein-fixed-d0 2.0
+```
+
+The corresponding median directional scores were 0.569 and 0.379 with this
+fixed scaling parameter. These examples illustrate the effect of the scored
+region's size on the default scaling; they do not establish an optimal `d0`
+or a classification threshold for antibody interfaces. Use `chn1/mol1` and
+`chn2/mol2` to identify the direction in the TSV, because row orientation may
+change when a group is replaced by a directly defined region.
+
 ## Try the bundled example
 
 ```bash
@@ -201,7 +341,10 @@ For a pair of molecules, `ipsae12` aligns on `chn1` and scores `chn2`;
 Scored protein and nucleic-acid units use a PAE cutoff of **≤10 Å** by default;
 ligands and ions have **no PAE cutoff**. Protein $d_0$ follows the
 length-dependent TM-style formula with a 1 Å minimum, and nucleic acids,
-ligands and ions use fixed **$d_0=2$ Å**. By default, only molecule pairs
+ligands and ions use fixed **$d_0=2$ Å**. Use `--protein-fixed-d0 VALUE`
+to override the protein scaling parameter (in Å), including when scoring
+regions or groups. This is distinct from `--fixed-d0`, which controls the
+fixed scaling for nonprotein units. By default, only molecule pairs
 having a heavy-atom contact **≤5 Å** are reported, but the contact filter does
 **not** limit which PAE-selected units contribute to ipSAE. Use `--all-pairs`
 if needed. Ion–ion scores are undefined and not reported.
@@ -235,6 +378,12 @@ plots and PyMOL selections.
   RAF1–KSR1 heterodimer (648 and 923 residues). For two-chain complexes,
   scalar `iptm` populates the pair's `iptm` column; directional native ipTM
   columns are `NA`.
+- **Region and group scoring (v0.1.12):** exercised on full-length AF2
+  AKT1, BTK and BRAF models, including intrachain and interchain pairs,
+  overlapping-object exclusion and nested groups. In 200 AF3 models of the
+  8Q7O benchmark complex, direct discontinuous-region definitions and group
+  definitions gave equivalent scores; fixed protein `d0` was also tested.
+- **OpenFold3:** batch matching includes `_confidences_aggregated` JSON files.
 - **Other predictors:** readers are included for additional formats, but
   remain *experimental* pending validation on real output files.
 - **Platforms:** installed and run on Linux and macOS; Windows has not been

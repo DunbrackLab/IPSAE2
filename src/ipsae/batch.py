@@ -33,7 +33,7 @@ def model_key(path):
     prefixes = ('summary_confidences_', 'predicted_aligned_error_',
                 'confidences_', 'confidence_', 'full_data_', 'pae_',
                 'scores_', 'unrelaxed_', 'relaxed_')
-    suffixes = ('_summary_confidences', '_predicted_aligned_error',
+    suffixes = ('_confidences_aggregated', '_summary_confidences', '_predicted_aligned_error',
                 '_confidences', '_confidence', '_full_data', '_pae')
     changed = True
     while changed:
@@ -57,6 +57,8 @@ def model_key(path):
 def _file_role(path, coord_keys=None):
     """Classify predictor files, avoiding huge JSON scans when names match."""
     name = path.stem.lower()
+    if name.endswith("_confidences_aggregated"):
+        return "confidence"
     if 'summary_confidences' in name or name.startswith(('confidence_', 'iptm_')) or name.endswith(('_confidence', '_iptm')):
         return 'confidence'
     if ('pae' in name or 'full_data' in name or 'confidences' in name

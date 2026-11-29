@@ -69,7 +69,7 @@ class DirectionResult:
 
 def score_direction(pae, tokens, aligned_idx, scored_idx, scored_type,
                     scored_contact_units, pae_cutoff=10.0, fixed_d0=2.0,
-                    protein_min_d0=1.0, include_chain=False):
+                    protein_min_d0=1.0, include_chain=False, protein_fixed_d0=None):
     """Max over valid reference frames, mean over scored units for each frame."""
     possible = [int(i) for i in aligned_idx if bool(tokens.iloc[i]["frame_valid"])]
     if not possible:
@@ -95,8 +95,11 @@ def score_direction(pae, tokens, aligned_idx, scored_idx, scored_type,
             mask = np.ones_like(sub, dtype=bool)
         counts = mask.sum(axis=1).astype(int)
         if has_protein:
-            protein_counts = mask[:, scored_types == "prot"].sum(axis=1).astype(int)
-            d0s = np.maximum(protein_min_d0, 1.24 * np.cbrt(np.maximum(protein_counts, 1) - 15.) - 1.8)
+            if protein_fixed_d0 is not None:
+                d0s = np.full(len(possible), float(protein_fixed_d0), dtype=float)
+            else:
+                protein_counts = mask[:, scored_types == "prot"].sum(axis=1).astype(int)
+                d0s = np.maximum(protein_min_d0, 1.24 * np.cbrt(np.maximum(protein_counts, 1) - 15.) - 1.8)
         else:
             d0s = np.full(len(possible), float(fixed_d0), dtype=float)
         tm = 1. / (1. + (sub / d0s[:, None]) ** 2.)
@@ -140,7 +143,8 @@ def score_direction(pae, tokens, aligned_idx, scored_idx, scored_type,
         n0 = len(selected)
         if has_protein:
             n_protein = sum(group_types[k] == "prot" for k in selected_keys)
-            d0 = protein_d0(n_protein, protein_min_d0)
+            d0 = (float(protein_fixed_d0) if protein_fixed_d0 is not None
+                  else protein_d0(n_protein, protein_min_d0))
         else:
             d0 = float(fixed_d0)
         for vals in selected:
@@ -226,7 +230,7 @@ def entity_contacts(geometries, left, right, cutoff):
 
 
 def _group_scores(pae, tokens, geometries, groups, pae_cutoff,
-                  contact_cutoff, fixed_d0, protein_min_d0, all_pairs):
+                  contact_cutoff, fixed_d0, protein_min_d0, all_pairs, protein_fixed_d0=None):
     entities = resolve_groups(tokens, groups)
     # Only append pairs involving a virtual entity; original pairs are handled
     # separately, unchanged, in calculate_scores.
@@ -253,10 +257,10 @@ def _group_scores(pae, tokens, geometries, groups, pae_cutoff,
             # entities are intentionally allowed to include any molecule type.
             a = score_direction(pae, tokens, idx[name1], idx[name2],
                                 labels[name2], c2, pae_cutoff, fixed_d0, protein_min_d0,
-                                include_chain=len(m1) > 1)
+                                include_chain=len(m1) > 1, protein_fixed_d0=protein_fixed_d0)
             b = score_direction(pae, tokens, idx[name2], idx[name1],
                                 labels[name1], c1, pae_cutoff, fixed_d0, protein_min_d0,
-                                include_chain=len(m2) > 1)
+                                include_chain=len(m2) > 1, protein_fixed_d0=protein_fixed_d0)
             if b.score is not None and (a.score is None or b.score > a.score):
                 value, source = b.score, 'ipsae21'
             else:
@@ -278,9 +282,41 @@ def _group_scores(pae, tokens, geometries, groups, pae_cutoff,
     return pd.DataFrame(rows, columns=OUTPUT_COLUMNS)
 
 
+def _object_scores(pae, tokens, geometries, regions, groups, pae_cutoff,
+                   contact_cutoff, fixed_d0, protein_min_d0, all_pairs, protein_fixed_d0):
+    from .objects import build_objects, object_pairs, ObjectContacts
+    objects = build_objects(tokens, regions, groups)
+    geometry = ObjectContacts(tokens, geometries)
+    rows = []
+    for left, right in object_pairs(objects):
+        c1, c2 = geometry.contacts(left, right, contact_cutoff)
+        if not (c1 and c2) and not all_pairs:
+            continue
+        a = score_direction(pae, tokens, left.indices, right.indices, right.type,
+                            c2, pae_cutoff, fixed_d0, protein_min_d0,
+                            include_chain=len(left.chains)>1, protein_fixed_d0=protein_fixed_d0)
+        b = score_direction(pae, tokens, right.indices, left.indices, left.type,
+                            c1, pae_cutoff, fixed_d0, protein_min_d0,
+                            include_chain=len(right.chains)>1, protein_fixed_d0=protein_fixed_d0)
+        use_max = left.type == right.type or 'group' in (left.kind, right.kind)
+        if use_max and b.score is not None and (a.score is None or b.score > a.score):
+            value, source = b.score, 'ipsae21'
+        else:
+            value, source = a.score, 'ipsae12' if a.score is not None else 'NA'
+        rows.append(dict(chn1=left.chn, chn2=right.chn, type1=left.type, type2=right.type,
+            mol1=left.mol, mol2=right.mol, iptm=None, native_iptm12=None, native_iptm21=None,
+            ipsae=value, ipsae_source=source, ipsae12=a.score, ipsae21=b.score,
+            iPAE12=a.ipae, iPAE21=b.ipae, n0_12=a.n0, n0_21=b.n0,
+            d0_12=a.d0, d0_21=b.d0, n_scored_contact12=a.ncontact, n_scored_contact21=b.ncontact,
+            pae_cutoff12=(pae_cutoff if set(right.type.split('+')) & {'prot','nuc'} else 'none') if a.score is not None else 'NA',
+            pae_cutoff21=(pae_cutoff if set(left.type.split('+')) & {'prot','nuc'} else 'none') if b.score is not None else 'NA',
+            align_token12=a.best_token, align_token21=b.best_token))
+    return rows
+
+
 def calculate_scores(pae, tokens, geometries, native_df=None, pae_cutoff=10.0,
                      contact_cutoff=5.0, fixed_d0=2.0, protein_min_d0=1.0,
-                     all_pairs=False, groups=()):
+                     all_pairs=False, groups=(), protein_fixed_d0=None, regions=()):
     if len(tokens) != len(pae):
         raise ValueError("PAE/token count mismatch")
     first = tokens.drop_duplicates("chain", keep="first")
@@ -301,9 +337,9 @@ def calculate_scores(pae, tokens, geometries, native_df=None, pae_cutoff=10.0,
             if type1 == "ion" and type2 == "ion":
                 continue
             a = score_direction(pae, tokens, token_idxs[chain1], token_idxs[chain2],
-                                type2, c2, pae_cutoff, fixed_d0, protein_min_d0)
+                                type2, c2, pae_cutoff, fixed_d0, protein_min_d0, protein_fixed_d0=protein_fixed_d0)
             b = score_direction(pae, tokens, token_idxs[chain2], token_idxs[chain1],
-                                type1, c1, pae_cutoff, fixed_d0, protein_min_d0)
+                                type1, c1, pae_cutoff, fixed_d0, protein_min_d0, protein_fixed_d0=protein_fixed_d0)
             # Same-type pairs use the maximum; mixed pairs use the higher-ranked
             # molecule as the aligned reference (the sorted 12 direction).
             if type1 == type2:
@@ -329,9 +365,13 @@ def calculate_scores(pae, tokens, geometries, native_df=None, pae_cutoff=10.0,
                 pae_cutoff12=cutoff12, pae_cutoff21=cutoff21,
                 align_token12=a.best_token, align_token21=b.best_token,
             ))
-    if groups:
+    from .objects import extended_mode
+    if extended_mode(regions, groups):
+        rows.extend(_object_scores(pae, tokens, geometries, regions, groups, pae_cutoff,
+                     contact_cutoff, fixed_d0, protein_min_d0, all_pairs, protein_fixed_d0))
+    elif groups:
         grouped = _group_scores(pae, tokens, geometries, groups, pae_cutoff,
-                                contact_cutoff, fixed_d0, protein_min_d0, all_pairs)
+                                contact_cutoff, fixed_d0, protein_min_d0, all_pairs, protein_fixed_d0)
         rows.extend(grouped.to_dict('records'))
     result = pd.DataFrame(rows, columns=OUTPUT_COLUMNS)
     for column in ("n0_12", "n0_21", "n_scored_contact12", "n_scored_contact21"):
