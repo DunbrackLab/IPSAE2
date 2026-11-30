@@ -47,7 +47,7 @@ def parse_args(argv=None):
     ap.add_argument("--pae-cutoff", type=float, default=10.0)
     ap.add_argument("--contact-cutoff", type=float, default=5.0)
     ap.add_argument("--fixed-d0", type=float, default=2.0, help="d0 for scored nucleic acids, ligands, and ions (default 2 Å)")
-    ap.add_argument("--protein-min-d0", type=float, default=1.0, help="Minimum d0 for scored proteins (default 1 Å)")
+    ap.add_argument("--protein-min-d0", type=float, default=2.0, help="Minimum d0 for scored proteins (default 2 Å)") # previous min was 1.0
     ap.add_argument("--protein-fixed-d0", type=float, default=None, help="Override protein d0 with a fixed value (Å)")
     ap.add_argument("--all-pairs", action="store_true", help="Include all molecular pairs, even if not in contact")
     ap.add_argument("--group", action="append", default=[], metavar="A+B",

@@ -44,7 +44,7 @@ def molecule_label(tokens, chain, mol_type):
 
 
 
-def protein_d0(n: int, minimum: float = 1.0) -> float:
+def protein_d0(n: int, minimum: float = 2.0) -> float:  # previous default was 1.0
     if n < 1:
         return float(minimum)
     return max(float(minimum), float(1.24 * np.cbrt(float(n) - 15.) - 1.8))
@@ -69,7 +69,7 @@ class DirectionResult:
 
 def score_direction(pae, tokens, aligned_idx, scored_idx, scored_type,
                     scored_contact_units, pae_cutoff=10.0, fixed_d0=2.0,
-                    protein_min_d0=1.0, include_chain=False, protein_fixed_d0=None):
+                    protein_min_d0=2.0, include_chain=False, protein_fixed_d0=None):  # previous protein_min_d0 was 1.0
     """Max over valid reference frames, mean over scored units for each frame."""
     possible = [int(i) for i in aligned_idx if bool(tokens.iloc[i]["frame_valid"])]
     if not possible:
@@ -315,7 +315,7 @@ def _object_scores(pae, tokens, geometries, regions, groups, pae_cutoff,
 
 
 def calculate_scores(pae, tokens, geometries, native_df=None, pae_cutoff=10.0,
-                     contact_cutoff=5.0, fixed_d0=2.0, protein_min_d0=1.0,
+                     contact_cutoff=5.0, fixed_d0=2.0, protein_min_d0=2.0,   # previous protein_min_d0 was 1.0
                      all_pairs=False, groups=(), protein_fixed_d0=None, regions=()):
     if len(tokens) != len(pae):
         raise ValueError("PAE/token count mismatch")

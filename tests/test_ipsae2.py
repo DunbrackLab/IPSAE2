@@ -14,8 +14,12 @@ DATA = Path(__file__).parent / "data"
 
 
 def test_protein_d0():
-    assert protein_d0(1) == 1
-    assert protein_d0(26) == 1
+    assert protein_d0(1) == 2
+    assert protein_d0(26) == 2
+    assert protein_d0(43) == 2
+    assert protein_d0(44) > 2
+    assert protein_d0(1, 1.0) == 1
+    assert protein_d0(26, 1.0) == 1
     assert protein_d0(300) > 4
     assert protein_d0(15, 2.0) == 2
 
@@ -98,9 +102,9 @@ def test_nucleic_acid_cutoff_and_protein_d0():
     pae=np.array([[0,9],[1,0]],float)
     ab=score_direction(pae,t,[0],[1],'nuc',set(),pae_cutoff=10)
     ba=score_direction(pae,t,[1],[0],'prot',set(),pae_cutoff=10)
-    assert ab.d0==2 and ba.d0==1
+    assert ab.d0==2 and ba.d0==2
     assert ab.score==pytest.approx(1/(1+(9/2)**2))
-    assert ba.score==.5
+    assert ba.score==pytest.approx(0.8)
     ab_low=score_direction(pae,t,[0],[1],'nuc',set(),pae_cutoff=8)
     assert ab_low.score==0 and ab_low.ipae is None and ab_low.n0==0
 
@@ -115,8 +119,8 @@ def test_modified_residue_equal_weight():
     p=np.array([[0,1,3],[1,0,0],[3,0,0]],float)
     v=score_direction(p,t,[0],[1,2],'prot',{'B:res:7:TPO'})
     assert v.n0==1 and v.ncontact==1
-    assert v.ipae==2.0 and v.d0==1.0
-    assert v.score==pytest.approx((.5+.1)/2)
+    assert v.ipae==2.0 and v.d0==2.0
+    assert v.score==pytest.approx((1/(1+(1/2)**2) + 1/(1+(3/2)**2))/2)
 
 
 def test_by_token_diagnostic(tmp_path):
@@ -422,9 +426,18 @@ def test_colabfold_pdb_gz_and_iptm_in_same_json(tmp_path, monkeypatch):
     row = table.iloc[0]
     assert (row.mol1,row.mol2) == ('AA_1','AA_1')
     assert row.iptm == .5
-    assert row.ipsae12 == pytest.approx(0.2)
-    assert row.ipsae21 == pytest.approx(0.1)
-    assert row.ipsae == pytest.approx(0.2)
+    assert row.ipsae12 == pytest.approx(0.5)
+    assert row.ipsae21 == pytest.approx(1/(1+(3/2)**2))
+    assert row.ipsae == pytest.approx(0.5)
+
+    # Explicit minimum of 1 A reproduces legacy scores.
+    legacy = calculate_scores(
+        d.pae, d.tokens, prepare_geometry(d.atoms),
+        d.native, protein_min_d0=1.0
+    ).iloc[0]
+    assert legacy.ipsae12 == pytest.approx(0.2)
+    assert legacy.ipsae21 == pytest.approx(0.1)
+    assert legacy.ipsae == pytest.approx(0.2)
     assert pd.isna(row.native_iptm12) and pd.isna(row.native_iptm21)
 
 

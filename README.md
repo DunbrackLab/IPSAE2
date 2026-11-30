@@ -1,7 +1,7 @@
 # ipSAE2
 
 **Directional PAE-based confidence scoring for biomolecular complexes**  
-**Alpha release · v0.1.12**
+**Alpha release · v0.1.13**
 
 ipSAE2 computes directional interface predicted aligned error (ipSAE) scores
 from predicted coordinates and a PAE matrix. It supports protein, DNA, RNA,
@@ -251,6 +251,8 @@ still exports only original interchain PAE entries).
 
 ### Real-data examples
 
+**Change in v0.1.13:** The default minimum protein \(d_0\) has been increased from 1.0 to 2.0 Å to avoid excessively small scaling parameters when scoring short protein regions, including antibody CDRs, peptides, and functional loops. To reproduce scores calculated using the previous default, specify `--protein-min-d0 1.0`. The default scaling for nucleic acids, ligands, and ions is unchanged.
+
 **BRAF homodimer (full-length AF2 predictions).** Score the BRAF-specific
 region (BRS), RAS-binding domain (RBD), C1 domain and kinase domain separately,
 and combine selected domains into named objects:
@@ -279,7 +281,7 @@ nanobodies and chains C and D are antigens. Residue selections below refer to
 the prediction files, not the experimental PDB numbering.
 
 ```bash
-ipsae 8q7ocomplex/ --output-file 8q7o.tsv \
+ipsae 8q7ocomplex/ --output-file 8q7o.tsv --protein-min-d0 1.0 \
     --region B:23-35=H1 B:50-58=H2 B:97-108=H3 \
     --group H1+H2+H3=CDRs
 ```
@@ -293,9 +295,10 @@ ipsae 8q7ocomplex/ --output-file 8q7o_discontinuous.tsv \
 ```
 
 These two definitions gave identical numerical scores across 200 AF3 models
-when the directions were matched by molecular identity. With default
-length-dependent protein `d0`, the median antigen-to-CDRs and CDRs-to-antigen
-ipSAE scores were 0.435 and 0.670, respectively. To compare regions using the
+when the directions were matched by molecular identity. With the default length-dependent
+protein d0 and a minimum of 2 Å (v0.1.13), the median antigen-to-CDRs and CDRs-to-antigen
+ipSAE scores were 0.569 and 0.670, respectively. With the previous minimum of 1 Å,
+the corresponding scores were 0.435 and 0.670. To compare regions using the
 same protein scaling parameter instead, add `--protein-fixed-d0 2.0`:
 
 ```bash
@@ -340,7 +343,7 @@ For a pair of molecules, `ipsae12` aligns on `chn1` and scores `chn2`;
 
 Scored protein and nucleic-acid units use a PAE cutoff of **≤10 Å** by default;
 ligands and ions have **no PAE cutoff**. Protein $d_0$ follows the
-length-dependent TM-style formula with a 1 Å minimum, and nucleic acids,
+length-dependent TM-style formula with a 2 Å minimum (previously 1 Å), and nucleic acids,
 ligands and ions use fixed **$d_0=2$ Å**. Use `--protein-fixed-d0 VALUE`
 to override the protein scaling parameter (in Å), including when scoring
 regions or groups. This is distinct from `--fixed-d0`, which controls the
