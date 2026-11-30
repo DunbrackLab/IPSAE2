@@ -184,7 +184,7 @@ ipsae predictions/ --region A,B:1-122=PH A,B:141-480=Kinase
 ipsae predictions/ --region A,B:122-150+180-200=Kinase
 
 # Three separate helices and their union
-ipsae predictions/ --region A:23-42=H1 A:52-72=H2 A:107-139=H3 \
+ipsae predictions/ --region A:20-40=H1 A:80-100=H2 A:150-170=H3 \
     --group H1+H2+H3=HelicalDomain
 
 # A union of two domains across chains
@@ -281,7 +281,7 @@ nanobodies and chains C and D are antigens. Residue selections below refer to
 the prediction files, not the experimental PDB numbering.
 
 ```bash
-ipsae 8q7ocomplex/ --output-file 8q7o.tsv --protein-min-d0 1.0 \
+ipsae 8q7ocomplex/ --output-file 8q7o.tsv \
     --region B:23-35=H1 B:50-58=H2 B:97-108=H3 \
     --group H1+H2+H3=CDRs
 ```
