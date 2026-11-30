@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Add the `ipsae.score_interactions()` Python API with directional score
+  lookup and TSV/CSV export, using the same scorer as the CLI.
+- Read raw and keyed ESMFold2 PAE JSON (including gzip) with predicted mmCIFs.
+- Support author-only mmCIF chains and validate unambiguous author chain
+  metadata without sorting or changing the model's label chain IDs.
+
 ## v0.1.10-alpha — 2026-11-03
 
 - Add repeatable `--group H+L` virtual-molecule scoring, preserving the original

@@ -8,7 +8,7 @@ from predicted coordinates and a PAE matrix. It supports protein, DNA, RNA,
 ligand and ion interactions. It can also import native pairwise ipTM confidence
 scores when the predictor provides them.
 
-This is a **new program and command-line interface**. The original
+This is a **separate Python library and command-line tool**. The original
 [ipSAE implementation](https://github.com/DunbrackLab/IPSAE) remains available
 separately. The new release is suitable for testing and research evaluation;
 it is not yet validated across every prediction format.
@@ -29,6 +29,10 @@ ipsae --version
 ```
 
 Installed dependencies: NumPy, pandas, SciPy, Matplotlib, and Gemmi. 
+
+The `ipsae2` distribution provides the `ipsae` Python module, the `ipsae`
+command, and `python -m ipsae`. Use a separate environment for the original
+ipSAE package, which uses the same module and command names.
 
 ## To activate ipSAE in a new terminal session, 
 
@@ -74,6 +78,8 @@ with an optional native-confidence (`.json` or `.npz`) file **in any order**. It
 ipsae model.cif full_data.json summary_confidences.json
 ipsae model.cif full_data.json
 ipsae pae_model_0.npz model_0.cif confidence_model_0.json
+# ESMFold2: downloaded mmCIF and raw PAE JSON
+ipsae structure-1.cif fold-pae.json
 # ColabFold 1.5: one JSON holds both PAE and native scalar ipTM
 ipsae RAF1_KSR1_rank001_iptm0.50_ptm0.45_nrx_5_004.pdb.gz RAF1_KSR1_rank001_iptm0.50_ptm0.45_nrx_5_004.json
 # Standard ColabFold 1.5: PDB.gz and scores JSON.gz, including job prefixes
@@ -92,6 +98,33 @@ The default result is `model_ipsae.tsv` in the coordinate-file directory
 (the `.pdb.gz` extension is removed as a unit). Missing native ipTM data is
 reported as `NA`; it is not an error. A scalar overall ipTM is assigned to an
 individual molecular pair only when the structure has exactly two chains.
+
+ESMFold2 PAE can be a raw JSON matrix or a JSON object with `pae` or
+`predicted_aligned_error`; `.json.gz` works too. Use the PAE file for that
+specific prediction. When a directory contains multiple structures without
+unique PAE matches, pass the two files explicitly.
+
+## Use as a Python library
+
+```python
+from ipsae import score_interactions
+
+result = score_interactions("fold-pae.json", "structure-1.cif")
+print(result.chain_pairs)  # pandas DataFrame with the CLI score columns
+print(result.get_score("A", "B", score_type="asym"))  # align on A, score B
+result.write_outputs("scores.tsv")
+result.to_csv("scores.csv")
+```
+
+`score_interactions()` does not print or write files by default. It accepts
+strings or paths, an optional native-confidence file, and the same cutoffs,
+`all_pairs`, `groups`, and `regions` options as the CLI. `result.model` exposes
+the aligned PAE matrix, atom and token tables, and native confidence data.
+`get_score()` defaults to the reported `ipsae` value; use `score_type="max"`
+to take the larger valid direction even for a mixed-type pair, or
+`metric="ipTM"` to look up native confidence instead. It returns
+`None` for undefined scores, raises `KeyError` for unreported pairs, and
+accepts `mol1` and `mol2` to distinguish region rows with the same chain IDs.
 
 
 ## Generate PAE plots
@@ -131,11 +164,14 @@ ipsae predicted_protein_dna.cif pae.json --group B+C
 ```
 
 For PDB, chain identifiers come from the one-character PDB chain field
-(typically the author IDs). For mmCIF, ipSAE2 reads `_atom_site.label_asym_id`,
-not `_atom_site.auth_asym_id`. For example, PDB entry 2J88 uses author IDs
+(typically the author IDs). For mmCIF, ipSAE2 prefers `_atom_site.label_asym_id`
+and falls back to `_atom_site.auth_asym_id` when the label is missing. For
+example, PDB entry 2J88 uses author IDs
 `A/H/L` for antigen/heavy/light but label IDs `A/B/C`. The flags must refer
-to the identifiers in the *coordinate file being scored*. A prediction's chain
-IDs may differ from those in a reference crystal structure.
+to the identifiers reported for the *coordinate file being scored*. Full
+multi-character IDs and the coordinate-file token order are preserved. PAE
+token-chain metadata can use unambiguous author IDs, but does not rename
+output chains or reorder tokens.
 
 `--group H+L` adds the `H+L` versus other ungrouped molecules, but leaves the
 original `H`/`A` and `L`/`A` scores untouched. With multiple groups, only
@@ -164,8 +200,8 @@ New group rows have `NA` in native ipTM columns (the predictors do not supply
 native confidence scores for these virtual pairs). Optional `--write-by-token`,
 `--write-interface`, and `--write-pymol` output supports group rows; PyMOL
 selections refer to the individual member chains, not a literal `H+L` chain.
-The generated PyMOL script sets `cif_use_auth, off` for mmCIF coordinates so
-its chain and residue selections match `label_asym_id`/`label_seq_id`.
+The generated PyMOL script uses label IDs for mmCIF, or author IDs when the
+file has no label chain IDs.
 Alignment tokens for a virtual group are prefixed with their original chain
 identifier (for example, `H/VAL:147:CA`) to distinguish residues from
 different members; ordinary pairwise alignment-token labels do not change.
@@ -200,8 +236,9 @@ ipsae predictions/ --region B:26-35+50-65+95-110=HeavyCDRs \
 **Syntax:** `--region CHAINS:RANGES[=NAME]`; `--group OBJECT+OBJECT[+OBJECT...][=NAME]`.
 Commas select chains independently; `+` joins ranges or objects; `=` assigns a
 name. Ranges are inclusive positive integer residue identifiers in the input
-coordinates (mmCIF `label_seq_id`, falling back to `auth_seq_id` when absent;
-PDB residue numbering). A single position such as `A:23=Site` is accepted.
+coordinates (PDB residue numbering; mmCIF `label_seq_id` with an `auth_seq_id`
+fallback, or author numbering when the file has no label chain IDs). A single
+position such as `A:23=Site` is accepted.
 All specified positions must exist in every selected chain; missing positions,
 nonpolymer selections and insertion-coded positions in a selected range are
 rejected. Region selection uses all tokens belonging to each residue, including
