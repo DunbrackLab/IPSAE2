@@ -205,7 +205,7 @@ def resolve_groups(tokens, groups=()):
         if unknown:
             raise ValueError(f"Unknown chain(s) {', '.join(unknown)} in --group {spec!r}. "
                              f"Available chain IDs: {', '.join(chains)}. "
-                             "mmCIF uses label_asym_id; PDB uses author chain IDs.")
+                             "PDB uses the chain field; mmCIF prefers label_asym_id over auth_asym_id.")
         overlap = set(members) & used
         if overlap:
             raise ValueError(f"Chain(s) {', '.join(sorted(overlap))} occur in multiple --group options")

@@ -1,10 +1,12 @@
 """Synthetic regression tests for directional normalization and predictor formats."""
+import gzip
 from pathlib import Path
 import json
 import numpy as np
 import pandas as pd
 import pytest
 
+from ipsae import IPSAEResult, score_interactions
 from ipsae.contacts import MoleculeGeometry, contact_units
 from ipsae.readers import load_model, infer_tokens, read_atoms, classify
 from ipsae.scores import protein_d0, score_direction, calculate_scores, molecule_label
@@ -378,7 +380,6 @@ def test_cli_directory_accepts_either_order(tmp_path, layout):
 def _make_colabfold_dimer(tmp_path, pdb_name='RAF1_KSR1_rank001_iptm0.50_ptm0.45_nrx_5_004.pdb.gz',
                           json_name='RAF1_KSR1_rank001_iptm0.50_ptm0.45_nrx_5_004.json'):
     """Small, chemically plausible ColabFold-like two-chain pair."""
-    import gzip
     pdb_lines = []
     for line in (DATA / 'model.pdb').read_text().splitlines():
         if line.startswith('ATOM'):
@@ -573,3 +574,130 @@ def test_af3_server_directory_matching(tmp_path):
         assert coords.name == f"{job}_model_{i}.cif"
         assert pae.name == f"{job}_full_data_{i}.json"
         assert confidence.name == f"{job}_summary_confidences_{i}.json"
+
+
+def _write_dimer_cif(path, labels=("Z2", "AA"), authors=("H", "L")):
+    columns = ["group_PDB", "label_atom_id", "label_comp_id", "auth_asym_id",
+               "label_seq_id", "auth_seq_id", "Cartn_x", "Cartn_y", "Cartn_z"]
+    if labels is not None:
+        columns.append("label_asym_id")
+    rows = []
+    for i, author in enumerate(authors):
+        for atom, x, y in (("N", 0, 0), ("CA", 1, 0), ("C", 1, 1)):
+            row = f"ATOM {atom} ALA {author} 1 {101 + i} {x + 2 * i} {y} 0"
+            rows.append(f"{row} {labels[i]}" if labels is not None else row)
+    path.write_text("\n".join(["data_dimer", "loop_",
+                               *(f"_atom_site.{c}" for c in columns), *rows, ""]))
+    return path
+
+
+@pytest.mark.parametrize("layout", ["raw", "gzip", "keyed"])
+def test_esmfold2_library_preserves_chain_order(tmp_path, capsys, layout):
+    structure = _write_dimer_cif(tmp_path / "structure-1.cif")
+    pae = [[0, 4], [1, 0]]
+    if layout == "gzip":
+        pae_file = tmp_path / "fold-pae.json.gz"
+        with gzip.open(pae_file, "wt", encoding="utf-8") as handle:
+            json.dump(pae, handle)
+    else:
+        pae_file = tmp_path / "fold-pae.json"
+        contents = {"predicted_aligned_error": pae} if layout == "keyed" else pae
+        pae_file.write_text(json.dumps(contents))
+
+    result = score_interactions(pae_file, structure)
+    assert isinstance(result, IPSAEResult)
+    assert result.model.tokens.chain.tolist() == ["Z2", "AA"]
+    row = result.chain_pairs.iloc[0]
+    assert (row.chn1, row.chn2, row.ipsae_source) == ("Z2", "AA", "ipsae21")
+    assert result.get_score("Z2", "AA", score_type="asym") == pytest.approx(0.2)
+    assert result.get_score("AA", "Z2", score_type="asym") == pytest.approx(0.8)
+    assert result.get_score("Z2", "AA") == pytest.approx(0.8)
+    assert result.get_score("AA", "Z2", score_type="max") == pytest.approx(0.8)
+    assert result.get_score("AA", "Z2", metric="ipTM") is None
+    assert capsys.readouterr().out == ""
+    assert set(tmp_path.iterdir()) == {structure, pae_file}
+
+
+def test_esmfold2_batch_raw_matrix_with_native_confidence(tmp_path):
+    _write_dimer_cif(tmp_path / "structure-1.cif")
+    # Neither name identifies its role, so discovery and three-file loading must inspect the data.
+    (tmp_path / "matrix.json").write_text(json.dumps([[0, 4], [1, 0]]))
+    (tmp_path / "metrics.json").write_text(json.dumps({"pair_chains_iptm": [[1, .3], [.7, 1]]}))
+
+    assert main([str(tmp_path)]) == 0
+    combined = pd.read_csv(tmp_path / "ipsae_all.tsv", sep="\t")
+    assert len(combined) == 1
+    row = combined.iloc[0]
+    assert row.model == "structure-1.cif"
+    assert (row.chn1, row.chn2) == ("Z2", "AA")
+    assert (row.ipsae, row.native_iptm12, row.native_iptm21) == pytest.approx((.8, .3, .7))
+
+
+@pytest.mark.parametrize(("matrix", "message"), [
+    ([[0, 1]], "nonempty square PAE matrix"),
+    ([[0] * 3 for _ in range(3)], "3 PAE tokens"),
+])
+def test_esmfold2_invalid_pae_is_rejected(tmp_path, matrix, message):
+    structure = _write_dimer_cif(tmp_path / "structure-1.cif")
+    pae = tmp_path / "fold-pae.json"
+    pae.write_text(json.dumps(matrix))
+    with pytest.raises(ValueError, match=message):
+        score_interactions(pae, structure)
+
+
+@pytest.mark.parametrize(("authors", "source", "error"), [
+    (("H", "L"), ["H", "L"], None),
+    (("AA", "Z2"), ["AA", "Z2"], "No token mapping"),
+    (("H", "H"), ["H", "H"], "No token mapping"),
+    (("H", "L"), ["Z2"], "token_chain_ids does not match PAE"),
+])
+def test_cif_validates_named_token_chains(tmp_path, authors, source, error):
+    structure = _write_dimer_cif(tmp_path / "model.cif", authors=authors)
+    pae = tmp_path / "pae.npz"
+    np.savez(pae, pae=[[0, 4], [1, 0]], token_chain_ids=source)
+    if error is not None:
+        with pytest.raises(ValueError, match=error):
+            score_interactions(pae, structure)
+    else:
+        result = score_interactions(pae, structure)
+        assert result.model.tokens.chain.tolist() == ["Z2", "AA"]
+        assert result.get_score("AA", "Z2", score_type="asym") == pytest.approx(0.8)
+
+
+def test_cif_author_only_chain_ids_in_scores_and_pymol(tmp_path):
+    structure = _write_dimer_cif(tmp_path / "model.cif", labels=None)
+    pae = tmp_path / "pae.json"
+    pae.write_text(json.dumps({"pae": [[0, 4], [1, 0]], "token_chain_ids": ["H", "L"]}))
+    assert main([str(structure), str(pae), "--write-pymol"]) == 0
+    scores = pd.read_csv(tmp_path / "model_ipsae.tsv", sep="\t")
+    assert scores[["chn1", "chn2"]].values.tolist() == [["H", "L"]]
+    pymol = (tmp_path / "model_interface.pml").read_text()
+    assert "set cif_use_auth, on" in pymol
+    assert "chain H and resi 101" in pymol and "chain L and resi 102" in pymol
+
+
+def test_library_exports_and_region_lookup(tmp_path):
+    structure = tmp_path / "model.pdb"
+    structure.write_bytes((DATA / "model.pdb").read_bytes())
+    pae, confidence = tmp_path / "pae.json", DATA / "summary.json"
+    contents = json.loads((DATA / "pae.json").read_text())
+    contents["pae"][0][2:5] = [4, 4, 4]  # The ligand-aligned direction is stronger.
+    pae.write_text(json.dumps(contents))
+    result = score_interactions(pae, structure, confidence, regions=["A:1=Site"])
+    with pytest.raises(ValueError, match="Ambiguous pair"):
+        result.get_score("A", "C")
+    assert result.get_score("C", "A", mol2="Site") == pytest.approx(.2)
+    assert result.get_score("A", "C", mol1="Site", score_type="max") == pytest.approx(.5)
+    assert result.get_score("C", "A", mol2="AA_1", metric="ipTM") == pytest.approx(.8)
+    assert result.get_score("D", "A", score_type="asym", mol2="AA_1") is None
+    with pytest.raises(KeyError, match="No reported scores"):
+        result.get_score("X", "A")
+
+    library_tsv = result.write_outputs()["scores"]
+    cli_tsv = tmp_path / "cli.tsv"
+    assert main([str(structure), str(pae), str(confidence), "--region", "A:1=Site",
+                 "--output", str(cli_tsv)]) == 0
+    assert library_tsv.read_bytes() == cli_tsv.read_bytes()
+    csv = pd.read_csv(result.to_csv(tmp_path / "scores.csv"))
+    assert csv.columns.tolist() == result.chain_pairs.columns.tolist()
+    assert csv.iloc[0].ipsae == pytest.approx(.2)
