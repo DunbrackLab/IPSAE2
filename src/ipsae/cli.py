@@ -5,10 +5,8 @@ import sys
 from pathlib import Path
 import numpy as np
 import pandas as pd
-from . import __version__
-from .readers import load_model
-from .scores import calculate_scores
-from .contacts import prepare_geometry, contact_units
+from . import __version__, score_interactions
+from .api import _formatted_scores, _validate_scoring_options
 from .scores import OUTPUT_COLUMNS, resolve_groups, entity_contacts
 from .batch import discover_models
 from .objects import build_objects, extended_mode, ObjectContacts, object_table
@@ -74,10 +72,20 @@ def parse_args(argv=None):
         ap.error("Supply a directory or exactly 2 or 3 input files")
     if a.dry_run and not (len(a.files) == 1 and Path(a.files[0]).is_dir()):
         ap.error("--dry-run requires a directory")
-    if (a.pae_cutoff <= 0 or a.contact_cutoff <= 0 or a.fixed_d0 <= 0 or a.protein_min_d0 <= 0 or
-        (a.protein_fixed_d0 is not None and a.protein_fixed_d0 <= 0)):
-        ap.error("Cutoffs and d0 values must be positive")
+    try:
+        _validate_scoring_options(a.pae_cutoff, a.contact_cutoff, a.fixed_d0,
+                                  a.protein_min_d0, a.protein_fixed_d0)
+    except ValueError as exc:
+        ap.error(str(exc))
     return a
+
+
+def _write_pymol_header(out, data):
+    out.write("# Contact AND PAE-qualified scored units (no effect on ipSAE).\n")
+    if Path(data.files[1]).suffix.lower() in (".cif", ".mmcif"):
+        setting = "on" if data.atoms.attrs.get("cif_use_auth") else "off"
+        out.write(f"set cif_use_auth, {setting}\n")
+    out.write(f'load "{data.files[1]}"\n')
 
 
 def _write_optional(data, options, stem, geom, summary):
@@ -171,12 +179,7 @@ def _write_optional(data, options, stem, geom, summary):
                 f"{stem}_interface.tsv", sep="\t", index=False)
         if options.write_pymol:
             with open(f"{stem}_interface.pml", "w") as f:
-                f.write("# Contact AND PAE-qualified scored units (no effect on ipSAE).\n")
-                if Path(data.files[1]).suffix.lower() in (".cif", ".mmcif"):
-                    # PyMOL normally loads auth_asym_id/auth_seq_id, whereas
-                    # the scorer uses label_asym_id/label_seq_id for mmCIF.
-                    f.write("set cif_use_auth, off\n")
-                f.write(f'load "{data.files[1]}"\n')
+                _write_pymol_header(f, data)
                 for chain,other,member,resnums,member_type in selections:
                     label = re.sub(r"[^A-Za-z0-9_]", "_", f"color_{chain}_{other}")
                     if chain != member:
@@ -246,42 +249,19 @@ def _write_region_diagnostics(data, options, stem, geom, summary, objects):
             f'{stem}_interface.tsv', sep='\t', index=False)
     if options.write_pymol:
         with open(f'{stem}_interface.pml', 'w') as f:
-            f.write('# Contact AND PAE-qualified scored units (no effect on ipSAE).\n')
-            if Path(data.files[1]).suffix.lower() in ('.cif','.mmcif'):
-                f.write('set cif_use_auth, off\n')
-            f.write(f'load "{data.files[1]}"\n')
+            _write_pymol_header(f, data)
             for label, selector in selections:
                 f.write(f'select {label}, {selector}\n')
 
 
-def _formatted_scores(scores):
-    """Retain 6-place ipSAE; compact native ipTM; 3-place PAE and d0."""
-    out = scores.copy()
-    styles = {'iptm': '#.3g', 'native_iptm12': '#.3g', 'native_iptm21': '#.3g',
-              'ipsae': '.6f', 'ipsae12': '.6f', 'ipsae21': '.6f',
-              'iPAE12': '.3f', 'iPAE21': '.3f', 'd0_12': '.3f', 'd0_21': '.3f'}
-    for col, spec in styles.items():
-        if col in out:
-            out[col] = out[col].apply(
-                lambda value: format(float(value), spec) if pd.notna(value) else 'NA')
-    return out
-
-
 def _score_one(files, args, verbose=True):
-    data = load_model(files, pae_key=args.pae_key, verbose=verbose)
-    geom = prepare_geometry(data.atoms)
-    scores = calculate_scores(data.pae, data.tokens, geom, data.native,
-                              pae_cutoff=args.pae_cutoff,
-                              contact_cutoff=args.contact_cutoff,
-                              fixed_d0=args.fixed_d0,
-                              protein_min_d0=args.protein_min_d0,
-                              protein_fixed_d0=args.protein_fixed_d0,
-                              all_pairs=args.all_pairs,
-                              groups=args.group, regions=args.region)
-    coords = Path(data.files[1])
-    stem = coords.with_suffix('')
-    if coords.name.lower().endswith('.pdb.gz'):
-        stem = stem.with_suffix('')
+    result = score_interactions(*files, pae_key=args.pae_key, verbose=verbose,
+                                pae_cutoff=args.pae_cutoff, contact_cutoff=args.contact_cutoff,
+                                fixed_d0=args.fixed_d0, protein_min_d0=args.protein_min_d0,
+                                protein_fixed_d0=args.protein_fixed_d0, all_pairs=args.all_pairs,
+                                groups=args.group, regions=args.region)
+    data, geom, scores = result.model, result._geometry, result.chain_pairs
+    stem = result.output_stem
     if verbose:
         print(f"ipSAE2 {__version__}: {len(data.tokens)} tokens, {len(geom)} molecules, "
               f"{len(scores)} reported pairs")

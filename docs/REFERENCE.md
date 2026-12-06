@@ -30,6 +30,8 @@ python -m pip install .
 ```
 
 Once installed, `python -m ipsae` is also available as an alternative to the `ipsae` entry point.
+Python callers can import `score_interactions` from `ipsae` to get unrounded
+pair scores and model tables without writing files. See the [API example](../README.md#use-as-a-python-library).
 
 The mandatory dependencies are NumPy, pandas, SciPy, and Gemmi. Matplotlib is
 optional, installed with `pip install '.[plot]'` when PAE PNG images are needed.
@@ -122,7 +124,8 @@ group row, `chn1` is the group specified first, followed by the next group
 or ungrouped component. Group rows are appended after original pairs.
 
 **Chain naming:** `.pdb`/`.pdb.gz` use the PDB chain field (author IDs);
-`.cif`/`.mmcif` use `_atom_site.label_asym_id`. For example, PDB 2J88
+`.cif`/`.mmcif` prefer `_atom_site.label_asym_id`, falling back to
+`_atom_site.auth_asym_id` when missing. For example, PDB 2J88
 has antigen/heavy/light chains `A/H/L` in PDB author identifiers but
 `A/B/C` in mmCIF label identifiers. A prediction may use other IDs.
 
@@ -144,8 +147,8 @@ used for $d_0$ in mixed groups.
 
 Grouped comparisons are also included in `--write-by-token` and
 `--write-interface`, and in `--write-pymol` with per-member chain selections.
-For mmCIF files, the generated PyMOL script sets `cif_use_auth, off` so
-PyMOL uses the same `label_asym_id` and polymer residue numbering as ipSAE2.
+For mmCIF files, the generated PyMOL script uses label IDs unless there
+are no label chain IDs, in which case it uses author IDs and numbering.
 For grouped alignment frames, `align_token12/21` and by-token diagnostics
 include the member chain ID (e.g., `B/DA:12:C3'`) so that equivalent
 residue numbers from different chains are not confused. Single-chain rows
@@ -264,10 +267,17 @@ OpenFold3, Protenix, ESMFold2, and Promera. **Support is conditional on having
 PAE and coordinate files with a compatible token order.** Native ipTM
 availability and representation differ among programs.
 
+For ESMFold2, pass the predicted mmCIF and its PAE export (for example
+`ipsae structure-1.cif fold-pae.json`). The PAE may be a top-level square
+matrix or use a `pae` or `predicted_aligned_error` key. Gzip-compressed
+JSON is accepted. Missing native ipTM remains `NA`.
+
 Tokenization is inferred by testing modified-residue (atom or residue) and
 ligand (atom, residue, or chain) policies, checking PAE dimensions and, where
 provided, source token-chain labels or numeric chain assignments. When source
 atom-to-token indices have compatible dimensions, they are also checked.
+Named token-chain metadata must match coordinate order; unambiguous mmCIF
+author IDs are also accepted when they do not conflict with label IDs.
 If materially distinct tokenizations remain equally possible, ipSAE2 fails
 instead of silently guessing. It does not infer a wholly arbitrary token
 permutation without metadata.
