@@ -114,11 +114,12 @@ ipsae predictions/ --write-pae-png --pae-include-ions
 ## Score multiple chains as a single virtual molecule (`--group`)
 
 Append grouped scores *in addition* to the normal chain-by-chain rows. Group
-members are joined by `+`; repeat the flag to declare disjoint groups:
+members are joined by `+`; repeat the flag to declare disjoint groups; groups can optionally be named with "=", which will appear in the mol1 or mol2 column in the output:
 
 ```bash
 # Antibody heavy and light chains against antigen A in a PDB file:
 ipsae predicted.pdb pae.json --group H+L
+ipsae predicted.pdb pae.json --group H+L=Antibody
 
 # The same chains in mmCIF using label_asym_id A (antigen), B (heavy), C (light):
 ipsae predicted.cif pae.json --group B+C
