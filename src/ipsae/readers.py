@@ -5,59 +5,50 @@ checks against source token-chain metadata and ambiguous policies.
 """
 from dataclasses import dataclass
 from collections import OrderedDict
-import json
 import gzip
-from pathlib import Path
 import numpy as np
 import pandas as pd
 import gemmi
-from .native_iptm import identify_input_files, read_native_confidences, PAIR_IPTM_KEYS
+from .native_iptm import (
+    PAE_KEYS, PAIR_IPTM_KEYS, file_suffix, identify_input_files,
+    load_predictor_json, read_native_confidences,
+)
 from .scores import scored_unit_key
 
 PROT = set("ALA ARG ASN ASP CYS GLN GLU GLY HIS ILE LEU LYS MET PHE PRO SER THR TRP TYR VAL SEC PYL".split())
 NUC = set("A C G U I DA DC DG DT DI DU".split())
 IONS = set("LI NA K RB CS MG CA SR BA MN FE FE2 FE3 CO NI CU CU1 CU2 ZN CD AL GA HG PB F CL BR IOD I".split())
 WATER = {"HOH", "WAT", "DOD"}
+TOKEN_METADATA_KEYS = (
+    "token_chain_ids", "token_res_ids", "token_has_frame", "token_asym_id",
+    "atom_to_token_idx", "frame_mask", "asym_id", "plddt",
+)
+
+
+def _extract_pae(obj, path, key):
+    match = next((k for k in (key, *PAE_KEYS) if k in obj), None)
+    if match is None:
+        raise ValueError(f"No PAE array found in {path}. Keys: {list(obj)}")
+    try:
+        pae = np.asarray(obj[match], dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"PAE in {path} must be a nonempty square numeric matrix") from exc
+    if pae.ndim != 2 or pae.shape[0] != pae.shape[1] or pae.size == 0:
+        raise ValueError(f"PAE in {path} must be a nonempty square matrix; got {pae.shape}")
+    metadata = {k: np.asarray(obj[k]) for k in TOKEN_METADATA_KEYS if k in obj}
+    # Keep embedded ipTM without rereading large PAE files or loading other matrices.
+    metadata["_embedded_confidence"] = {k: obj[k] for k in PAIR_IPTM_KEYS if k in obj}
+    return pae, metadata
 
 
 def read_pae(path, key="pae"):
-    suffix = Path(path).suffix.lower()
-    metadata = {}
-    if suffix == ".npz":
+    suffix = file_suffix(path)
+    if suffix == "npz":
         with np.load(path, allow_pickle=False) as f:
-            keys = list(f.files)
-            match = next((k for k in [key, "token_pair_pae", "predicted_aligned_error"] if k in f), None)
-            if match is None:
-                raise ValueError(f"No PAE array found in {path}. Keys: {keys}")
-            pae = np.asarray(f[match], dtype=float)
-            for k in ("frame_mask", "asym_id", "token_asym_id", "plddt", "token_has_frame"):
-                if k in f:
-                    metadata[k] = np.asarray(f[k])
-            metadata["_embedded_confidence"] = {k: np.asarray(f[k]) for k in PAIR_IPTM_KEYS if k in f}
-    elif suffix == ".json" or str(path).lower().endswith(".json.gz"):
-        opener = gzip.open if str(path).lower().endswith(".json.gz") else open
-        with opener(path, "rt", encoding="utf-8") as f:
-            obj = json.load(f)
-        if isinstance(obj, list):
-            if len(obj) != 1 or not isinstance(obj[0], dict):
-                raise ValueError("PAE JSON list must contain exactly one data object")
-            obj = obj[0]
-        match = next((k for k in [key, "token_pair_pae", "predicted_aligned_error"] if k in obj), None)
-        if match is None:
-            raise ValueError(f"No PAE array found in {path}. Keys: {list(obj)}")
-        pae = np.asarray(obj[match], dtype=float)
-        for k in ("token_chain_ids", "token_res_ids", "token_has_frame", "token_asym_id", "atom_to_token_idx", "frame_mask", "asym_id", "plddt"):
-            if k in obj:
-                metadata[k] = np.asarray(obj[k])
-        # ColabFold 1.5 has PAE and scalar ipTM in the same JSON, frequently
-        # alongside a second, large ptm_matrix. Capture only confidence keys
-        # here, so native ipTM can be read without parsing the 45 MB JSON again.
-        metadata["_embedded_confidence"] = {k: obj[k] for k in PAIR_IPTM_KEYS if k in obj}
-    else:
-        raise ValueError(f"PAE file must be .json or .npz: {path}")
-    if pae.ndim != 2 or pae.shape[0] != pae.shape[1] or pae.size == 0:
-        raise ValueError(f"PAE must be a nonempty square matrix; got {pae.shape}")
-    return pae, metadata
+            return _extract_pae(f, path, key)
+    if suffix == "json":
+        return _extract_pae(load_predictor_json(path), path, key)
+    raise ValueError(f"PAE file must be .json, .json.gz, or .npz: {path}")
 
 
 def _clean(x):
@@ -73,7 +64,13 @@ def _clean(x):
     return gemmi.cif.as_string(str(x))
 
 
+def _cif_value(row, index):
+    return _clean(row[index]) if row.has(index) else ""
+
+
 def read_atoms(path):
+    cif_use_auth = None
+    author_ids = {}
     if str(path).lower().endswith((".pdb", ".pdb.gz")):
         # Preserve PDB chain IDs, atom ordering, and residue numbers.
         # ColabFold often distributes gzipped PDB files directly.
@@ -98,35 +95,30 @@ def read_atoms(path):
                 ))
     else:
         block = gemmi.cif.read_file(str(path)).sole_block()
-        required = ["group_PDB", "label_atom_id", "label_comp_id", "label_asym_id",
-                    "Cartn_x", "Cartn_y", "Cartn_z"]
-        required_tags = ["_atom_site." + t for t in required]
-        table = block.find(required_tags)
+        table = block.find("_atom_site.", [
+            "group_PDB", "label_atom_id", "label_comp_id", "Cartn_x", "Cartn_y", "Cartn_z",
+            "?label_asym_id", "?auth_asym_id", "?label_seq_id", "?auth_seq_id",
+            "?type_symbol", "?label_alt_id",
+        ])
         if not len(table):
-            raise ValueError("mmCIF missing required _atom_site fields")
-        # Optional fields are requested separately to handle CIFs lacking them.
-        optional = {}
-        for name in ("label_seq_id", "auth_seq_id", "auth_asym_id", "type_symbol", "label_alt_id"):
-            col = block.find_values("_atom_site." + name)
-            if col and len(col) == len(table):
-                optional[name] = list(map(str, col))
+            raise ValueError(f"mmCIF missing required _atom_site fields in {path}")
+        if not (table.has_column(6) or table.has_column(7)):
+            raise ValueError(f"mmCIF requires _atom_site.label_asym_id or auth_asym_id in {path}")
+        cif_use_auth = not any(_cif_value(r, 6) for r in table)
         rows = []
-        for i, r in enumerate(table):
-            record, atom, name, chain, x, y, z = map(str, r)
-            if name in WATER:
+        for r in table:
+            record, atom, name = (_clean(r[i]) for i in range(3))
+            if name in WATER or _cif_value(r, 11) not in ("", "A", "1"):
                 continue
-            alt = _clean(optional.get("label_alt_id", [""] * len(table))[i])
-            if alt not in ("", "A", "1"):
-                continue
-            seq = _clean(optional.get("label_seq_id", [""] * len(table))[i])
-            if not seq:
-                seq = _clean(optional.get("auth_seq_id", [""] * len(table))[i])
-            chain = _clean(chain) or _clean(optional.get("auth_asym_id", [""] * len(table))[i]) or "_"
-            rows.append(dict(record=record, chain=chain,
-                             resnum=seq or "1", resname=_clean(name),
-                             atom_name=_clean(atom),
-                             element=_clean(optional.get("type_symbol", [""] * len(table))[i]),
-                             x=float(x), y=float(y), z=float(z)))
+            label, author = _cif_value(r, 6), _cif_value(r, 7)
+            chain = label or author or "_"
+            if author:
+                author_ids.setdefault(chain, set()).add(author)
+            seq, auth_seq = _cif_value(r, 8), _cif_value(r, 9)
+            resnum = (auth_seq or seq) if cif_use_auth else (seq or auth_seq)
+            rows.append(dict(record=record, chain=chain, resnum=resnum or "1",
+                             resname=name, atom_name=atom, element=_cif_value(r, 10),
+                             x=float(r[3]), y=float(r[4]), z=float(r[5])))
     if not rows:
         raise ValueError(f"No coordinate atoms in {path}")
     atoms = pd.DataFrame(rows)
@@ -145,6 +137,9 @@ def read_atoms(path):
     atoms = atoms.loc[~atoms.element.astype(str).str.upper().isin(("H", "D"))].reset_index(drop=True)
     # Stable ordered residue identities; PDB insertion codes are retained.
     atoms["residue_key"] = list(zip(atoms.chain, atoms.resnum, atoms.resname))
+    if cif_use_auth is not None:
+        atoms.attrs["cif_use_auth"] = cif_use_auth
+        atoms.attrs["auth_chain_ids"] = {c: next(iter(names)) for c, names in author_ids.items() if len(names) == 1}
     return atoms
 
 
@@ -223,14 +218,31 @@ def _token_candidates(atoms, mod_mode, ligand_mode):
 def _metadata_chains(metadata, n):
     if "token_chain_ids" in metadata:
         v = np.asarray(metadata["token_chain_ids"])
-        if v.ndim == 1 and len(v) == n:
-            return [str(x) for x in v], "names"
+        if v.shape != (n,):
+            raise ValueError(f"token_chain_ids does not match PAE: expected {n} chain IDs, got shape {v.shape}")
+        return v.astype(str).tolist(), "names"
     for key in ("token_asym_id", "asym_id"):
         if key in metadata:
             v = np.asarray(metadata[key])
             if v.ndim == 1 and len(v) == n:
                 return [str(x) for x in v], "index"
     return None, None
+
+
+def _chain_order_matches(chain_seq, chain_info, mode, author_ids):
+    if mode == "names":
+        if chain_seq == chain_info:
+            return True
+        # If all source IDs are label IDs, an author alias must not hide a
+        # label-order mismatch. Shared author IDs cannot identify molecules.
+        chains = set(chain_seq)
+        if set(chain_info) <= chains:
+            return False
+        aliases = [author_ids.get(chain) for chain in chain_seq]
+        return aliases == chain_info and len(set(aliases)) == len(chains)
+    # Numeric asym IDs describe chain membership, not coordinate names.
+    return (len(set(chain_seq)) == len(set(chain_info))
+            and len(set(zip(chain_seq, chain_info))) == len(set(chain_seq)))
 
 
 def infer_tokens(atoms, pae, metadata):
@@ -266,20 +278,14 @@ def infer_tokens(atoms, pae, metadata):
             if effective not in built:
                 built[effective] = _token_candidates(atoms, m, l)
             t, mapping = built[effective]
-            chain_seq = t.chain.astype(str).tolist()
-            if chain_info is not None:
-                if mode == "names":
-                    if chain_seq != chain_info:
-                        continue
-                else:
-                    seen = list(dict.fromkeys(chain_info))
-                    chains = list(dict.fromkeys(chain_seq))
-                    expected = {key: chains[i] for i, key in enumerate(seen)} if len(seen) == len(chains) else {}
-                    if [expected.get(c) for c in chain_info] != chain_seq:
-                        continue
+            if chain_info is not None and not _chain_order_matches(
+                t.chain.tolist(), chain_info, mode, atoms.attrs.get("auth_chain_ids", {}),
+            ):
+                continue
             matches.append((m, l, t, mapping))
     if not matches:
-        raise ValueError("No token mapping matches PAE dimensions/chain metadata: " + "; ".join(descriptions))
+        raise ValueError(f"No token mapping matches PAE dimensions/chain metadata ({n} PAE tokens): "
+                         + "; ".join(descriptions))
     # Distinct ordered atom/residue tokens with the same total n can happen in
     # mixed PTM+ligand systems. Unless source information disambiguates, FAIL.
     signatures = {}

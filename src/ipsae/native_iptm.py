@@ -59,19 +59,25 @@ def file_suffix(path: str) -> str:
     return ""
 
 
+def load_predictor_json(path: str) -> dict[str, Any]:
+    opener = gzip.open if str(path).lower().endswith(".json.gz") else open
+    with opener(path, "rt", encoding="utf-8") as handle:
+        obj = json.load(handle)
+    if isinstance(obj, dict):
+        return obj
+    if isinstance(obj, list):
+        # AF2/ColabFold can wrap the keyed object; ESMFold2 can emit just PAE.
+        if len(obj) == 1 and isinstance(obj[0], dict):
+            return obj[0]
+        if obj and all(isinstance(row, list) and len(row) == len(obj) for row in obj):
+            return {"pae": obj}
+    raise ValueError(f"Expected a JSON object or a nonempty square PAE matrix in {path}")
+
+
 def load_json_or_npz(path: str) -> dict[str, Any]:
     suffix = file_suffix(path)
-
     if suffix == "json":
-        opener = gzip.open if str(path).lower().endswith(".json.gz") else open
-        with opener(path, "rt", encoding="utf-8") as handle:
-            obj = json.load(handle)
-        # AF2/ColabFold PAE JSON may be a one-element list of dictionaries.
-        if isinstance(obj, list) and len(obj) == 1 and isinstance(obj[0], dict):
-            obj = obj[0]
-        if not isinstance(obj, dict):
-            raise ValueError(f"Expected JSON dictionary (or one-element list) in {path}")
-        return obj
+        return load_predictor_json(path)
 
     if suffix == "npz":
         with np.load(path, allow_pickle=False) as npz:
@@ -108,7 +114,7 @@ def looks_like_pae_obj(
         if key not in obj:
             continue
         arr = np.asarray(obj[key])
-        if arr.ndim == 2 and arr.shape[0] == arr.shape[1]:
+        if arr.ndim == 2 and arr.size and arr.shape[0] == arr.shape[1]:
             return True
 
     return False
